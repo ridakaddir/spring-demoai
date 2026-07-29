@@ -114,7 +114,13 @@ src/main/java/com/ridakaddir/demoai/
     └── JokeService.java              # ChatClient call + token metrics
 ```
 
-**Tests.** `./mvnw test` — `ModularityTests` verifies the Modulith module boundaries, and `JokeServiceTests` covers the response handling and token metrics against a stubbed `ChatModel` (no Ollama needed).
+**Tests.** `./mvnw test` runs the whole pyramid without Ollama or the compose stack (Docker is still needed — Postgres comes from Testcontainers):
+
+- `JokeServiceTests` — unit tests for response handling and token metrics, against a stubbed `ChatModel`
+- `JokeControllerTests` — `@WebMvcTest` slice: routing, topic validation, and the 502 ProblemDetail translation
+- `JokeIntegrationTests` — full context end-to-end over MockMvc, real `ChatClient` chain, throwaway Testcontainers Postgres, only the outermost `ChatModel` stubbed
+- `DemoaiApplicationTests` — boots the complete application context
+- `ModularityTests` — verifies the Modulith module boundaries
 
 ## Takeaway
 
