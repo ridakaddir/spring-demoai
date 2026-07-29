@@ -1,0 +1,26 @@
+# Runs the default test suite and builds the jar on every push/PR.
+# Testcontainers starts a throwaway Postgres on the runner's Docker daemon;
+# the LLM-as-judge evals (-Peval) are excluded by default and never run here —
+# they need a live Ollama.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Build and test
+        run: ./mvnw --batch-mode --no-transfer-progress verify
