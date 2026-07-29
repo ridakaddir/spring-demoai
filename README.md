@@ -122,6 +122,15 @@ src/main/java/com/ridakaddir/demoai/
 - `DemoaiApplicationTests` — boots the complete application context
 - `ModularityTests` — verifies the Modulith module boundaries
 
+**Testing the jokes themselves — LLM as judge.** You can't assert on the exact output of a non-deterministic endpoint, so joke *correctness* is tested as an eval: `JokeEvaluationTests` generates real jokes and has a second model call at temperature 0 (`JokeJudge`, built on Spring AI's `Evaluator` API) grade each one against the service's own contract — is it a joke, is it on topic, is it family-friendly, is it a single joke with no preamble. These need a live Ollama and take seconds per joke, so they're excluded from the default suite and run explicitly:
+
+```bash
+docker compose up -d ollama postgres   # if the stack isn't already running
+./mvnw test -Peval
+```
+
+The judge is the same `llama3.2` — cheap and zero-setup, at the cost of a little self-preference bias; point the judge's `ChatClient.Builder` at a different model if you want an independent one.
+
 ## Takeaway
 
 If your stack already speaks Micrometer and OpenTelemetry, per-request LLM cost tracking is not a project — it's an afternoon. Spring AI emits the token telemetry on its own; your job is just to not throw the metadata away, and to give Grafana something nice to draw. And since it's all token-denominated, the day you swap the local Ollama for a paid API, multiplying those same streams by a price per token is all that's left to do.

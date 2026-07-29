@@ -3,7 +3,10 @@ services:
     image: 'ollama/ollama:latest'
     profiles: ['full']   # not needed by the migrate profile (Postgres-only)
     ports:
-      - '11434'
+      # Pinned so the eval tests (./mvnw test -Peval) can reach Ollama at the
+      # spring.ai.ollama.base-url default; Boot's compose port discovery is
+      # disabled during tests.
+      - '11434:11434'
   postgres:
     image: 'postgres:latest'
     environment:
