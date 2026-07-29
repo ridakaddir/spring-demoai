@@ -13,7 +13,23 @@ spring:
     # V1 (version 1) pending so the demo migration still applies.
     baseline-on-migrate: true
     baseline-version: 0
+  http:
+    clients:
+      # Applies to every auto-configured RestClient, including the one Spring AI
+      # uses to reach Ollama. Read timeout is generous because local generation
+      # (and a cold model load) is slow; without one, a hung Ollama would pin
+      # servlet threads forever.
+      connect-timeout: 5s
+      read-timeout: 60s
   ai:
+    retry:
+      # Spring AI's defaults (10 attempts, 2s initial backoff, 5x multiplier)
+      # can stall one request for minutes; fail fast instead.
+      max-attempts: 3
+      backoff:
+        initial-interval: 1s
+        multiplier: 2
+        max-interval: 10s
     ollama:
       init:
         pull-model-strategy: when-missing

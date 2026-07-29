@@ -6,7 +6,7 @@ What does a single LLM request actually *cost* you? Not in the abstract — for 
 
 ## The idea
 
-The app itself is deliberately tiny: one endpoint, `GET /jokes`, backed by a `JokeService` that prompts **Ollama** (running `llama3.2`) through **Spring AI**'s `ChatClient`. The interesting part is everything around it:
+The app itself is deliberately tiny: one endpoint, `GET /jokes` (with an optional `?topic=` parameter), backed by a `JokeService` that prompts **Ollama** (running `llama3.2`) through **Spring AI**'s `ChatClient`. The interesting part is everything around it:
 
 - **Spring Modulith** keeps the joke feature a self-contained module — the controller and service are package-private, and `ModularityTests` fails the build if boundaries leak.
 - **Spring Boot's Docker Compose support** means there is no setup. Start the app, and it starts Ollama, Postgres, and the whole observability stack for you — it even pulls the `llama3.2` model on first run.
@@ -25,7 +25,11 @@ The first startup takes a few minutes (containers plus the model pull). Then:
 ```bash
 curl localhost:8080/jokes
 # {"joke":"Why do programmers prefer dark mode? Because light attracts bugs."}
+
+curl "localhost:8080/jokes?topic=coffee"   # any topic, up to 100 characters
 ```
+
+If Ollama is down or returns nothing, the endpoint answers with a clean RFC 9457 problem response (HTTP 502) instead of a stack trace — and the call itself is bounded by a read timeout and a fail-fast retry policy (see `application.yml`).
 
 Now open [Grafana at localhost:3000](http://localhost:3000) (no login needed) and look at the **demoai observability** dashboard. Every joke you just requested is there: token rate, tokens per request, cumulative usage.
 
@@ -51,11 +55,11 @@ Usage usage = response.getMetadata().getUsage();
 
 1. **Log the cost per request**, inside the request's trace context:
    ```
-   LLM returned a joke (65 chars) — tokens: prompt=61 completion=13 total=74
+   LLM returned a joke (65 chars) — model=llama3.2 tokens: input=61 output=13 total=74
    ```
    Because the OpenTelemetry Logback appender stamps `trace_id`/`span_id` onto every log record, this line is clickable in Grafana — from the log in Loki straight to the trace in Tempo.
 
-2. **Record a `llm.tokens.per.request` distribution summary** with p50/p95 percentiles. The built-in counter can only give you rates and averages; the summary tells you what a *typical* request costs versus an expensive outlier.
+2. **Record a `llm.tokens.per.request` distribution summary**, tagged with the model and published as Prometheus histogram buckets. The built-in counter can only give you rates and averages; the histogram tells you what a *typical* request costs versus an expensive outlier — Grafana computes p50/p95 with `histogram_quantile()`, which (unlike client-side percentile gauges) stays correct when you aggregate across instances.
 
 One request, three correlated views:
 
@@ -105,10 +109,12 @@ src/main/java/com/ridakaddir/demoai/
 ├── OpenTelemetryAppenderConfig.java  # wires Logback → OTLP log export
 └── joke/                             # Spring Modulith module
     ├── JokeController.java           # GET /jokes (package-private)
+    ├── JokeExceptionAdvice.java      # LLM failure → HTTP 502 ProblemDetail
+    ├── JokeGenerationException.java  # thrown when the LLM call fails
     └── JokeService.java              # ChatClient call + token metrics
 ```
 
-**Tests.** `./mvnw test` — including `ModularityTests`, which verifies the Modulith module boundaries.
+**Tests.** `./mvnw test` — `ModularityTests` verifies the Modulith module boundaries, and `JokeServiceTests` covers the response handling and token metrics against a stubbed `ChatModel` (no Ollama needed).
 
 ## Takeaway
 

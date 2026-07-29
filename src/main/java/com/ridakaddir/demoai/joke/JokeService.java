@@ -21,51 +21,79 @@ class JokeService {
 
 	private final ChatClient chatClient;
 
-	// Per-request token distributions. Spring AI's built-in gen_ai.client.token.usage
-	// is a plain counter (rates/averages only); these summaries add p50/p95 percentiles.
-	private final DistributionSummary promptTokens;
-
-	private final DistributionSummary completionTokens;
+	private final MeterRegistry meterRegistry;
 
 	JokeService(ChatClient.Builder chatClientBuilder, MeterRegistry meterRegistry) {
 		this.chatClient = chatClientBuilder
 				.defaultSystem("You are a witty comedian. Reply with a single, short, "
 						+ "clean, family-friendly joke and nothing else — no preamble, no explanation.")
 				.build();
-		this.promptTokens = tokensPerRequestSummary(meterRegistry, "prompt");
-		this.completionTokens = tokensPerRequestSummary(meterRegistry, "completion");
+		this.meterRegistry = meterRegistry;
 	}
 
-	private static DistributionSummary tokensPerRequestSummary(MeterRegistry meterRegistry, String type) {
-		return DistributionSummary.builder("llm.tokens.per.request")
+	String joke(String topic) {
+		// These logs fire inside the request's trace context, so the OpenTelemetry
+		// Logback appender attaches trace_id/span_id and Loki correlates them to Tempo.
+		log.info("Requesting a joke about '{}' from the LLM", topic);
+		ChatResponse response = callLlm(topic);
+		String joke = (response != null && response.getResult() != null)
+				? response.getResult().getOutput().getText()
+				: null;
+		if (joke == null || joke.isBlank()) {
+			throw new JokeGenerationException("The LLM returned no content");
+		}
+		recordUsage(response, joke);
+		return joke;
+	}
+
+	private ChatResponse callLlm(String topic) {
+		try {
+			return this.chatClient.prompt()
+					.user("Tell me a joke about %s.".formatted(topic))
+					.call()
+					.chatResponse();
+		}
+		catch (RuntimeException ex) {
+			throw new JokeGenerationException("The LLM call failed", ex);
+		}
+	}
+
+	private void recordUsage(ChatResponse response, String joke) {
+		Usage usage = response.getMetadata().getUsage();
+		int inputTokens = usage.getPromptTokens();
+		int outputTokens = usage.getCompletionTokens();
+		if (inputTokens == 0 && outputTokens == 0) {
+			// All-zero usage (EmptyUsage) means the provider reported no metadata;
+			// recording zeros would skew the per-request distributions.
+			log.info("LLM returned a joke ({} chars) — no token usage metadata available", joke.length());
+			return;
+		}
+		String model = response.getMetadata().getModel();
+		if (model.isEmpty()) {
+			model = "unknown";
+		}
+		recordTokens("input", model, inputTokens);
+		recordTokens("output", model, outputTokens);
+		log.info("LLM returned a joke ({} chars) — model={} tokens: input={} output={} total={}",
+				joke.length(), model, inputTokens, outputTokens, inputTokens + outputTokens);
+	}
+
+	// Per-request token distributions. Spring AI's built-in gen_ai.client.token.usage
+	// is a plain counter (rates/averages only); these summaries add p50/p95.
+	// publishPercentileHistogram (not publishPercentiles) ships histogram buckets so
+	// Grafana computes quantiles with histogram_quantile() — client-side percentile
+	// gauges cannot be aggregated across instances. The type tag uses input/output to
+	// match the gen_ai.* conventions. Registered per call because the model tag is
+	// only known from the response; MeterRegistry caches by name+tags, so after the
+	// first request this is a map lookup.
+	private void recordTokens(String type, String model, int tokens) {
+		DistributionSummary.builder("llm.tokens.per.request")
 				.description("LLM tokens consumed by a single request")
 				.baseUnit("tokens")
 				.tag("type", type)
-				.publishPercentiles(0.5, 0.95)
-				.register(meterRegistry);
-	}
-
-	String developerJoke() {
-		// These logs fire inside the request's trace context, so the OpenTelemetry
-		// Logback appender attaches trace_id/span_id and Loki correlates them to Tempo.
-		log.info("Requesting a developer joke from the LLM");
-		ChatResponse response = this.chatClient.prompt()
-				.user("Tell me a joke about software developers.")
-				.call()
-				.chatResponse();
-		String joke = response != null ? response.getResult().getOutput().getText() : null;
-		Usage usage = response != null ? response.getMetadata().getUsage() : null;
-		if (usage != null) {
-			this.promptTokens.record(usage.getPromptTokens());
-			this.completionTokens.record(usage.getCompletionTokens());
-			log.info("LLM returned a joke ({} chars) — tokens: prompt={} completion={} total={}",
-					joke != null ? joke.length() : 0, usage.getPromptTokens(), usage.getCompletionTokens(),
-					usage.getTotalTokens());
-		}
-		else {
-			log.info("LLM returned a joke ({} chars) — no token usage metadata available",
-					joke != null ? joke.length() : 0);
-		}
-		return joke;
+				.tag("model", model)
+				.publishPercentileHistogram()
+				.register(this.meterRegistry)
+				.record(tokens);
 	}
 }

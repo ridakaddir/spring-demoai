@@ -68,8 +68,12 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "llm_tokens_per_request_tokens{quantile=~\"0.5|0.95\"}",
-          "legendFormat": "{{type}} p{{quantile}}"
+          "expr": "histogram_quantile(0.50, sum by (le, type) (rate(llm_tokens_per_request_tokens_bucket[5m])))",
+          "legendFormat": "{{type}} p50"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, type) (rate(llm_tokens_per_request_tokens_bucket[5m])))",
+          "legendFormat": "{{type}} p95"
         }
       ]
     },
